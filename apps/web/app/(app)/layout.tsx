@@ -3,11 +3,11 @@ import { Bell, Bot, LayoutDashboard, Plus, Settings } from "lucide-react";
 import { Logo } from "@/components/ui";
 
 const nav = [
-  { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { href: "/bots", label: "Meus bots", icon: Bot },
-  { href: "/bots/novo", label: "Adicionar bot", icon: Plus },
-  { href: "/notificacoes", label: "Notificações", icon: Bell },
-  { href: "/configuracoes", label: "Configurações", icon: Settings },
+  { href: "/dashboard", label: "Dashboard", short: "Início", icon: LayoutDashboard },
+  { href: "/bots", label: "Meus bots", short: "Bots", icon: Bot },
+  { href: "/bots/novo", label: "Adicionar bot", short: "Adicionar", icon: Plus },
+  { href: "/notificacoes", label: "Notificações", short: "Alertas", icon: Bell },
+  { href: "/configuracoes", label: "Configurações", short: "Conta", icon: Settings },
 ];
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
@@ -25,9 +25,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       </aside>
       <div className="flex-1 pb-20 lg:pb-0">{children}</div>
       <nav className="fixed inset-x-0 bottom-0 flex border-t border-white/10 bg-ink-2 lg:hidden">
-        {nav.filter((n) => n.href !== "/configuracoes").map(({ href, label, icon: Icon }) => (
+        {nav.map(({ href, short, icon: Icon }) => (
           <Link key={href} href={href} className="flex flex-1 flex-col items-center gap-1 py-3 text-[11px] text-mute hover:text-white">
-            <Icon size={20} /> {label.split(" ")[0]}
+            <Icon size={20} /> {short}
           </Link>
         ))}
       </nav>

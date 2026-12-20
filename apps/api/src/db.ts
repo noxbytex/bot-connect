@@ -32,5 +32,17 @@ export async function migrate(): Promise<void> {
       created_at timestamptz not null default now()
     );
     create index if not exists instances_user on instances (user_id);
+    alter table instances add column if not exists status text not null default 'awaiting_connection';
+
+    create table if not exists notifications (
+      id uuid primary key default gen_random_uuid(),
+      user_id uuid not null references users(id) on delete cascade,
+      kind text not null,
+      title text not null,
+      body text,
+      read boolean not null default false,
+      created_at timestamptz not null default now()
+    );
+    create index if not exists notifications_user on notifications (user_id, created_at desc);
   `);
 }

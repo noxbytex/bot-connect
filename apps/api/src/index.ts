@@ -114,10 +114,51 @@ app.get("/me", requireAuth, (_req, res) => {
 });
 
 app.get("/instances", requireAuth, ah(async (_req, res) => {
-  const r = await pool.query<{ id: string; name: string; type: string }>("select id, name, type from instances where user_id = $1 order by created_at", [(res.locals.user as Me).id]);
+  const r = await pool.query<{ id: string; name: string; type: string; status: string }>("select id, name, type, status from instances where user_id = $1 order by created_at", [(res.locals.user as Me).id]);
   // O estado real (online, tempo ligado) sera medido pelo worker na Etapa 6.
   // Ate la nenhuma instancia e marcada como online, pois nenhum processo existe.
   return res.json(r.rows.map((i) => ({ ...i, online: false, uptimeSeconds: 0 })));
+}));
+
+const createSchema = z.object({
+  name: z.string().trim().min(3, "Dê um nome com pelo menos 3 caracteres.").max(30, "O nome pode ter no máximo 30 caracteres."),
+  type: z.enum(["rimuru", "nazuna"], { errorMap: () => ({ message: "Escolha o RIMURU ou a NAZUNA." }) }),
+});
+const idSchema = z.string().uuid();
+const MAX_INSTANCES = 2; // limite de uso por conta (sera configuravel no painel admin)
+
+app.post("/instances", requireAuth, ah(async (req, res) => {
+  const p = createSchema.safeParse(req.body);
+  if (!p.success) return res.status(400).json({ error: p.error.issues[0]?.message ?? "Dados inválidos." });
+  const uid = (res.locals.user as Me).id;
+  const c = await pool.query<{ n: string }>("select count(*)::text as n from instances where user_id = $1", [uid]);
+  if (Number(c.rows[0].n) >= MAX_INSTANCES) return res.status(403).json({ error: `Limite de ${MAX_INSTANCES} bots por conta atingido.` });
+  const r = await pool.query<{ id: string }>("insert into instances (user_id, name, type) values ($1, $2, $3) returning id", [uid, p.data.name, p.data.type]);
+  return res.status(201).json({ id: r.rows[0].id });
+}));
+
+app.get("/instances/:id", requireAuth, ah(async (req, res) => {
+  const id = idSchema.safeParse(req.params.id);
+  if (!id.success) return res.status(404).json({ error: "Bot não encontrado." });
+  const r = await pool.query<{ id: string; name: string; type: string; status: string; created_at: Date }>(
+    "select id, name, type, status, created_at from instances where id = $1 and user_id = $2",
+    [id.data, (res.locals.user as Me).id],
+  );
+  if (!r.rows[0]) return res.status(404).json({ error: "Bot não encontrado." });
+  return res.json({ ...r.rows[0], online: false });
+}));
+
+app.delete("/instances/:id", requireAuth, ah(async (req, res) => {
+  const id = idSchema.safeParse(req.params.id);
+  if (!id.success) return res.status(404).json({ error: "Bot não encontrado." });
+  const r = await pool.query("delete from instances where id = $1 and user_id = $2", [id.data, (res.locals.user as Me).id]);
+  if (!r.rowCount) return res.status(404).json({ error: "Bot não encontrado." });
+  return res.json({ ok: true });
+}));
+
+app.get("/notifications", requireAuth, ah(async (_req, res) => {
+  const r = await pool.query("select id, kind, title, body, created_at from notifications where user_id = $1 order by created_at desc limit 50", [(res.locals.user as Me).id]);
+  return res.json(r.rows);
 }));
 
 app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
