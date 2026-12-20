@@ -4,3 +4,9 @@ node_modules
 .env.*
 bots/*.zip
 *.log
+
+infra/.env
+infra/backups
+
+apps/api/.env
+apps/api/dist

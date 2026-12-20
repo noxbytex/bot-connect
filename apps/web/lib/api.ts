@@ -1,5 +1,5 @@
-// Cliente da API REST. A API real nasce na Etapa 2; até lá, falhas de rede são mostradas ao usuário, nunca simuladas.
-const BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
+// Cliente da API REST. Falhas de rede são mostradas ao usuário, nunca simuladas.
+const BASE = "/api"; // repassado para a API pelo next.config.mjs
 export type ApiResult<T = unknown> = { ok: true; data: T } | { ok: false; error: string };
 
 export async function api<T = unknown>(path: string, init: RequestInit = {}): Promise<ApiResult<T>> {
