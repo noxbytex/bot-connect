@@ -37,7 +37,8 @@ export function AuthForm({ mode }: { mode: Mode }) {
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
-    const v = Object.fromEntries(f.entries()) as Record<string, string>;
+    const g = (k: string) => String(f.get(k) ?? "");
+    const v = { username: g("username"), email: g("email"), password: g("password"), confirm: g("confirm"), terms: g("terms"), remember: g("remember") };
     const errors: Errors = {};
     if (!isLogin && v.username.trim().length < 3) errors.username = "Use pelo menos 3 caracteres.";
     if (!emailOk(v.email)) errors.email = "Informe um e-mail válido.";
