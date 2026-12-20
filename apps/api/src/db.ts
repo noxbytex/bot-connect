@@ -34,6 +34,17 @@ export async function migrate(): Promise<void> {
     create index if not exists instances_user on instances (user_id);
     alter table instances add column if not exists status text not null default 'awaiting_connection';
 
+    alter table instances add column if not exists settings jsonb not null default '{}'::jsonb;
+    alter table instances add column if not exists phone_masked text;
+
+    -- Sessao do WhatsApp (criptografada pelo proprio bot antes de gravar), uma por instancia.
+    create table if not exists wa_auth (
+      instance_id uuid not null references instances(id) on delete cascade,
+      key text not null,
+      value text not null,
+      primary key (instance_id, key)
+    );
+
     create table if not exists notifications (
       id uuid primary key default gen_random_uuid(),
       user_id uuid not null references users(id) on delete cascade,

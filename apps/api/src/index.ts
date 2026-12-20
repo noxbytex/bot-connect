@@ -5,7 +5,13 @@ import express, { type NextFunction, type Request, type Response } from "express
 import rateLimit from "express-rate-limit";
 import helmet from "helmet";
 import { z } from "zod";
+import QRCode from "qrcode";
 import { migrate, pool } from "./db";
+import { encrypt } from "./secrets";
+import {
+  getSettings, hasSavedSession, live, logoutInstance, logsOf, purgeInstance, restartInstance, resumeAll, saveSettings,
+  shutdownAll, startInstance, stopInstance, type BotType, type InstanceRef, type Settings,
+} from "./workers";
 
 const COOKIE = "bc_session";
 const PROD = process.env.NODE_ENV === "production";
@@ -113,19 +119,27 @@ app.get("/me", requireAuth, (_req, res) => {
   res.json({ username, email, role });
 });
 
-app.get("/instances", requireAuth, ah(async (_req, res) => {
-  const r = await pool.query<{ id: string; name: string; type: string; status: string }>("select id, name, type, status from instances where user_id = $1 order by created_at", [(res.locals.user as Me).id]);
-  // O estado real (online, tempo ligado) sera medido pelo worker na Etapa 6.
-  // Ate la nenhuma instancia e marcada como online, pois nenhum processo existe.
-  return res.json(r.rows.map((i) => ({ ...i, online: false, uptimeSeconds: 0 })));
-}));
-
 const createSchema = z.object({
   name: z.string().trim().min(3, "Dê um nome com pelo menos 3 caracteres.").max(30, "O nome pode ter no máximo 30 caracteres."),
   type: z.enum(["rimuru", "nazuna"], { errorMap: () => ({ message: "Escolha o RIMURU ou a NAZUNA." }) }),
 });
 const idSchema = z.string().uuid();
 const MAX_INSTANCES = 2; // limite de uso por conta (sera configuravel no painel admin)
+const NOT_FOUND = { error: "Bot não encontrado." };
+
+type Inst = { id: string; user_id: string; name: string; type: BotType; status: string; phone_masked: string | null; created_at: Date };
+async function owned(req: Request, res: Response): Promise<Inst | null> {
+  const id = idSchema.safeParse(req.params.id);
+  if (!id.success) return null;
+  const r = await pool.query<Inst>("select id, user_id, name, type, status, phone_masked, created_at from instances where id = $1 and user_id = $2", [id.data, (res.locals.user as Me).id]);
+  return r.rows[0] ?? null;
+}
+const refOf = (i: Inst): InstanceRef => ({ id: i.id, userId: i.user_id, type: i.type, name: i.name });
+
+app.get("/instances", requireAuth, ah(async (_req, res) => {
+  const r = await pool.query<{ id: string; name: string; type: BotType; status: string }>("select id, name, type, status from instances where user_id = $1 order by created_at", [(res.locals.user as Me).id]);
+  return res.json(r.rows.map((i) => { const v = live(i.id); return { ...i, online: v.online, uptimeSeconds: v.uptimeSeconds }; }));
+}));
 
 app.post("/instances", requireAuth, ah(async (req, res) => {
   const p = createSchema.safeParse(req.body);
@@ -138,22 +152,118 @@ app.post("/instances", requireAuth, ah(async (req, res) => {
 }));
 
 app.get("/instances/:id", requireAuth, ah(async (req, res) => {
-  const id = idSchema.safeParse(req.params.id);
-  if (!id.success) return res.status(404).json({ error: "Bot não encontrado." });
-  const r = await pool.query<{ id: string; name: string; type: string; status: string; created_at: Date }>(
-    "select id, name, type, status, created_at from instances where id = $1 and user_id = $2",
-    [id.data, (res.locals.user as Me).id],
-  );
-  if (!r.rows[0]) return res.status(404).json({ error: "Bot não encontrado." });
-  return res.json({ ...r.rows[0], online: false });
+  const i = await owned(req, res);
+  if (!i) return res.status(404).json(NOT_FOUND);
+  return res.json({ id: i.id, name: i.name, type: i.type, status: i.status, created_at: i.created_at, phoneMasked: i.phone_masked, online: live(i.id).online });
 }));
 
 app.delete("/instances/:id", requireAuth, ah(async (req, res) => {
-  const id = idSchema.safeParse(req.params.id);
-  if (!id.success) return res.status(404).json({ error: "Bot não encontrado." });
-  const r = await pool.query("delete from instances where id = $1 and user_id = $2", [id.data, (res.locals.user as Me).id]);
-  if (!r.rowCount) return res.status(404).json({ error: "Bot não encontrado." });
+  const i = await owned(req, res);
+  if (!i) return res.status(404).json(NOT_FOUND);
+  await logoutInstance(refOf(i));
+  await purgeInstance(i.id);
+  await pool.query("delete from instances where id = $1 and user_id = $2", [i.id, i.user_id]);
   return res.json({ ok: true });
+}));
+
+// Estado em tempo real (o site consulta a cada poucos segundos).
+app.get("/instances/:id/connection", requireAuth, ah(async (req, res) => {
+  const i = await owned(req, res);
+  if (!i) return res.status(404).json(NOT_FOUND);
+  const v = live(i.id);
+  const qr = v.qr ? await QRCode.toDataURL(v.qr, { margin: 1, width: 300 }) : undefined;
+  return res.json({ state: v.state, online: v.online, qr, code: v.code, error: v.error, uptimeSeconds: v.uptimeSeconds, memoryMb: v.memoryMb, restarts: v.restarts, phoneMasked: i.phone_masked, hasSession: await hasSavedSession(i.id) });
+}));
+
+const connectSchema = z.discriminatedUnion("method", [
+  z.object({ method: z.literal("qr") }),
+  z.object({
+    method: z.literal("code"),
+    phone: z.string().transform((v) => v.replace(/\D/g, "")).pipe(z.string().regex(/^\d{10,15}$/, "Informe o número com código do país, por exemplo 5511912345678.")),
+  }),
+]);
+const connectLimit = rateLimit({
+  windowMs: 60 * 60 * 1000, limit: 20, standardHeaders: true, legacyHeaders: false,
+  keyGenerator: (_req, res) => (res.locals.user as Me).id,
+  message: { error: "Muitas tentativas de conexão. Aguarde um pouco." },
+});
+
+app.post("/instances/:id/connect", requireAuth, connectLimit, ah(async (req, res) => {
+  const i = await owned(req, res);
+  if (!i) return res.status(404).json(NOT_FOUND);
+  const p = connectSchema.safeParse(req.body);
+  if (!p.success) return res.status(400).json({ error: p.error.issues[0]?.message ?? "Dados inválidos." });
+  if (live(i.id).state === "connected") return res.status(409).json({ error: "Este bot já está conectado." });
+  if (await hasSavedSession(i.id)) return res.status(409).json({ error: "Já existe uma sessão salva. Use Iniciar, ou Desconectar para vincular outro número." });
+  await stopInstance(i.id); // gerar novo QR/codigo: encerra a tentativa anterior
+  const out = await startInstance(refOf(i), p.data.method, p.data.method === "code" ? p.data.phone : undefined);
+  if (!out.ok) return res.status(409).json({ error: out.error });
+  return res.json({ ok: true });
+}));
+
+app.post("/instances/:id/start", requireAuth, ah(async (req, res) => {
+  const i = await owned(req, res);
+  if (!i) return res.status(404).json(NOT_FOUND);
+  if (!(await hasSavedSession(i.id))) return res.status(400).json({ error: "Conecte o WhatsApp antes de iniciar." });
+  const out = await startInstance(refOf(i), "none");
+  if (!out.ok) return res.status(409).json({ error: out.error });
+  return res.json({ ok: true });
+}));
+
+app.post("/instances/:id/stop", requireAuth, ah(async (req, res) => {
+  const i = await owned(req, res);
+  if (!i) return res.status(404).json(NOT_FOUND);
+  await stopInstance(i.id);
+  return res.json({ ok: true });
+}));
+
+app.post("/instances/:id/restart", requireAuth, ah(async (req, res) => {
+  const i = await owned(req, res);
+  if (!i) return res.status(404).json(NOT_FOUND);
+  if (!(await hasSavedSession(i.id))) return res.status(400).json({ error: "Conecte o WhatsApp antes de reiniciar." });
+  const out = await restartInstance(refOf(i));
+  if (!out.ok) return res.status(409).json({ error: out.error });
+  return res.json({ ok: true });
+}));
+
+app.post("/instances/:id/disconnect", requireAuth, ah(async (req, res) => {
+  const i = await owned(req, res);
+  if (!i) return res.status(404).json(NOT_FOUND);
+  await logoutInstance(refOf(i));
+  return res.json({ ok: true });
+}));
+
+app.get("/instances/:id/logs", requireAuth, ah(async (req, res) => {
+  const i = await owned(req, res);
+  if (!i) return res.status(404).json(NOT_FOUND);
+  return res.json({ lines: logsOf(i.id) });
+}));
+
+// Configuracoes reais do bot: so os campos que existem no config.json dos bots.
+const settingsSchema = z.object({
+  botName: z.string().trim().min(2, "O nome precisa ter pelo menos 2 caracteres.").max(30).optional(),
+  prefix: z.string().regex(/^\S$/u, "O prefixo deve ter 1 caractere, sem espaço.").optional(),
+  apiKey: z.string().trim().max(200).optional(),
+});
+
+app.get("/instances/:id/settings", requireAuth, ah(async (req, res) => {
+  const i = await owned(req, res);
+  if (!i) return res.status(404).json(NOT_FOUND);
+  const s = await getSettings(i.id);
+  return res.json({ botName: s.botName ?? i.name, prefix: s.prefix ?? "!", hasApiKey: !!s.apiKeyEnc });
+}));
+
+app.put("/instances/:id/settings", requireAuth, ah(async (req, res) => {
+  const i = await owned(req, res);
+  if (!i) return res.status(404).json(NOT_FOUND);
+  const p = settingsSchema.safeParse(req.body);
+  if (!p.success) return res.status(400).json({ error: p.error.issues[0]?.message ?? "Dados inválidos." });
+  const patch: Settings = {};
+  if (p.data.botName) patch.botName = p.data.botName;
+  if (p.data.prefix) patch.prefix = p.data.prefix;
+  if (p.data.apiKey) patch.apiKeyEnc = encrypt(p.data.apiKey); // a chave nunca e devolvida pela API
+  await saveSettings(i.id, patch);
+  return res.json({ ok: true, restartRequired: live(i.id).online });
 }));
 
 app.get("/notifications", requireAuth, ah(async (_req, res) => {
@@ -170,10 +280,19 @@ if (!process.env.DATABASE_URL) {
   console.error("Defina DATABASE_URL (string de conexao do Neon).");
   process.exit(1);
 }
+if (!process.env.SESSION_SECRET) {
+  console.error("Defina SESSION_SECRET (texto longo e aleatorio): ele protege as sessoes do WhatsApp e as chaves de API.");
+  process.exit(1);
+}
 const port = Number(process.env.PORT ?? 4000);
 migrate()
-  .then(() => app.listen(port, () => console.log(`API ouvindo na porta ${port}`)))
+  .then(() => {
+    app.listen(port, () => console.log(`API ouvindo na porta ${port}`));
+    resumeAll().catch((e: Error) => console.error("Falha ao retomar bots:", e.message));
+  })
   .catch((e: Error) => {
     console.error("Falha ao iniciar:", e.message);
     process.exit(1);
   });
+
+process.on("SIGTERM", () => { shutdownAll(); setTimeout(() => process.exit(0), 1500); });
