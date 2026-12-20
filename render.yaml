@@ -15,4 +15,6 @@ services:
       - key: SESSION_SECRET
         generateValue: true
       - key: MAX_RUNNING_BOTS
-        value: "1"
+        value: "2"
+      - key: BOT_MAX_MEMORY_MB
+        value: "200"

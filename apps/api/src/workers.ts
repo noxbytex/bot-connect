@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -21,6 +21,8 @@ type Runtime = {
 
 const ROOT = path.resolve(__dirname, "..", "..", "..");
 const BOTS_DIR = process.env.BOTS_DIR ?? path.join(ROOT, ".bots");
+const BIN_DIR = process.env.TOOLS_DIR ?? path.join(ROOT, ".bin"); // yt-dlp e ffmpeg baixados no build
+const BOT_HEAP_MB = Number(process.env.BOT_MAX_MEMORY_MB ?? 300);
 const WORK_DIR = process.env.INSTANCES_DIR ?? path.join(os.tmpdir(), "bot-connect-instances");
 // Limite de bots rodando ao mesmo tempo neste servidor (o plano gratuito tem pouca memoria).
 const MAX_RUNNING = Number(process.env.MAX_RUNNING_BOTS ?? 1);
@@ -107,7 +109,7 @@ function prepare(ref: InstanceRef, s: Settings, apiKey: string): string {
   const config = {
     nomedono: "Dono",
     numerodono: s.ownerNumber || ownerPlaceholder,
-    nomebot: s.botName || ref.name,
+    nomebot: ref.type === "rimuru" ? "Rimuru" : "Nazuna", // fixo: o menu do bot usa esse valor, nome livre pode quebrar o layout
     prefixo: s.prefix || "!",
     site_vex: "https://vexapi.com.br",
     apikey_vex: apiKey || "SUAKEY",
@@ -120,6 +122,8 @@ function prepare(ref: InstanceRef, s: Settings, apiKey: string): string {
     debug: false,
   };
   writeFileSync(path.join(dir, "dados", "src", "config.json"), JSON.stringify(config, null, 2));
+  // Cookies opcionais para o yt-dlp (variavel YTDLP_COOKIES_B64 definida pelo operador), usados quando o YouTube bloqueia o servidor.
+  if (process.env.YTDLP_COOKIES_B64) writeFileSync(path.join(dir, "cookies.txt"), Buffer.from(process.env.YTDLP_COOKIES_B64, "base64"), { mode: 0o600 });
   return dir;
 }
 
@@ -154,14 +158,15 @@ export async function startInstance(ref: InstanceRef, method: Method, phone?: st
   }
 
   // O bot recebe so o que precisa (nao herda as demais variaveis do servidor).
-  const child = spawn(process.execPath, ["--max-old-space-size=300", "dados/src/connect.js"], {
+  const child = spawn(process.execPath, [`--max-old-space-size=${BOT_HEAP_MB}`, "dados/src/connect.js"], {
     cwd: dir,
     stdio: ["ignore", "pipe", "pipe", "ipc"],
     env: {
-      PATH: process.env.PATH ?? "", HOME: dir, NODE_ENV: "production",
+      PATH: [BIN_DIR, path.dirname(process.execPath), process.env.PATH ?? ""].join(path.delimiter), HOME: dir, NODE_ENV: "production",
       DATABASE_URL: process.env.DATABASE_URL ?? "",
       BOTCONNECT: "1", BOTCONNECT_INSTANCE: ref.id, BOTCONNECT_SECRET: process.env.SESSION_SECRET ?? "",
       BOTCONNECT_METHOD: method, BOTCONNECT_PHONE: phone ?? "",
+      YTDLP_COOKIES: process.env.YTDLP_COOKIES_B64 ? path.join(dir, "cookies.txt") : "", YTDLP_PROXY: process.env.YTDLP_PROXY ?? "",
     },
   });
   rt.child = child;
@@ -317,4 +322,10 @@ export async function resumeAll() {
 export function shutdownAll() {
   shuttingDown = true;
   for (const rt of runtimes.values()) rt.child?.kill("SIGTERM");
+}
+
+// Atualiza o yt-dlp ao ligar (o YouTube muda com frequencia). Melhor esforco: falhas sao ignoradas.
+export function updateTools() {
+  const y = path.join(BIN_DIR, "yt-dlp");
+  if (existsSync(y)) execFile(y, ["-U"], { timeout: 60000 }, () => undefined);
 }

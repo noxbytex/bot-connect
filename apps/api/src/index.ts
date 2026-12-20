@@ -10,7 +10,7 @@ import { migrate, pool } from "./db";
 import { encrypt } from "./secrets";
 import {
   getSettings, hasSavedSession, live, logoutInstance, logsOf, purgeInstance, restartInstance, resumeAll, saveSettings,
-  shutdownAll, startInstance, stopInstance, type BotType, type InstanceRef, type Settings,
+  shutdownAll, startInstance, stopInstance, updateTools, type BotType, type InstanceRef, type Settings,
 } from "./workers";
 
 const COOKIE = "bc_session";
@@ -241,7 +241,6 @@ app.get("/instances/:id/logs", requireAuth, ah(async (req, res) => {
 
 // Configuracoes reais do bot: so os campos que existem no config.json dos bots.
 const settingsSchema = z.object({
-  botName: z.string().trim().min(2, "O nome precisa ter pelo menos 2 caracteres.").max(30).optional(),
   prefix: z.string().regex(/^\S$/u, "O prefixo deve ter 1 caractere, sem espaço.").optional(),
   apiKey: z.string().trim().max(200).optional(),
 });
@@ -250,7 +249,7 @@ app.get("/instances/:id/settings", requireAuth, ah(async (req, res) => {
   const i = await owned(req, res);
   if (!i) return res.status(404).json(NOT_FOUND);
   const s = await getSettings(i.id);
-  return res.json({ botName: s.botName ?? i.name, prefix: s.prefix ?? "!", hasApiKey: !!s.apiKeyEnc });
+  return res.json({ prefix: s.prefix ?? "!", hasApiKey: !!s.apiKeyEnc });
 }));
 
 app.put("/instances/:id/settings", requireAuth, ah(async (req, res) => {
@@ -259,7 +258,6 @@ app.put("/instances/:id/settings", requireAuth, ah(async (req, res) => {
   const p = settingsSchema.safeParse(req.body);
   if (!p.success) return res.status(400).json({ error: p.error.issues[0]?.message ?? "Dados inválidos." });
   const patch: Settings = {};
-  if (p.data.botName) patch.botName = p.data.botName;
   if (p.data.prefix) patch.prefix = p.data.prefix;
   if (p.data.apiKey) patch.apiKeyEnc = encrypt(p.data.apiKey); // a chave nunca e devolvida pela API
   await saveSettings(i.id, patch);
@@ -288,6 +286,7 @@ const port = Number(process.env.PORT ?? 4000);
 migrate()
   .then(() => {
     app.listen(port, () => console.log(`API ouvindo na porta ${port}`));
+    updateTools();
     resumeAll().catch((e: Error) => console.error("Falha ao retomar bots:", e.message));
   })
   .catch((e: Error) => {

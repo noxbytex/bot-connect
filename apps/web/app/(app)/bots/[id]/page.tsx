@@ -12,7 +12,7 @@ type Conn = {
   state: string; online: boolean; qr?: string; code?: string; error?: string;
   uptimeSeconds: number; memoryMb: number | null; restarts: number; phoneMasked: string | null; hasSession: boolean;
 };
-type Cfg = { botName: string; prefix: string; hasApiKey: boolean };
+type Cfg = { prefix: string; hasApiKey: boolean };
 
 const fmtUp = (s: number) => (s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}min` : s >= 60 ? `${Math.floor(s / 60)}min` : "menos de 1min");
 const card = "rounded-2xl border border-white/10 bg-ink-2 p-5";
@@ -20,7 +20,6 @@ const input = "h-11 w-full rounded-lg border border-white/10 bg-ink px-3.5 text-
 
 function Settings({ id, online }: { id: string; online: boolean }) {
   const [cfg, setCfg] = useState<Cfg | null>(null);
-  const [name, setName] = useState("");
   const [prefix, setPrefix] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -28,13 +27,13 @@ function Settings({ id, online }: { id: string; online: boolean }) {
   useEffect(() => {
     api<Cfg>(`/instances/${id}/settings`).then((r) => {
       if (!r.ok) return;
-      setCfg(r.data); setName(r.data.botName); setPrefix(r.data.prefix);
+      setCfg(r.data); setPrefix(r.data.prefix);
     });
   }, [id]);
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
-    const r = await api<{ restartRequired: boolean }>(`/instances/${id}/settings`, { method: "PUT", body: JSON.stringify({ botName: name, prefix, apiKey: apiKey || undefined }) });
+    const r = await api<{ restartRequired: boolean }>(`/instances/${id}/settings`, { method: "PUT", body: JSON.stringify({ prefix, apiKey: apiKey || undefined }) });
     if (!r.ok) return setMsg({ ok: false, text: r.error });
     setApiKey("");
     setCfg((c) => (c ? { ...c, hasApiKey: c.hasApiKey || !!apiKey } : c));
@@ -45,7 +44,6 @@ function Settings({ id, online }: { id: string; online: boolean }) {
   return (
     <form onSubmit={save} className={cx(card, "mt-4 space-y-3")}>
       <h2 className="font-semibold text-white">Configurações</h2>
-      <div><label className="mb-1 block text-xs text-mute">Nome do bot</label><input className={input} value={name} onChange={(e) => setName(e.target.value)} maxLength={30} /></div>
       <div><label className="mb-1 block text-xs text-mute">Prefixo dos comandos (1 caractere)</label><input className={input} value={prefix} onChange={(e) => setPrefix(e.target.value)} maxLength={1} /></div>
       <div>
         <label className="mb-1 block text-xs text-mute">Chave da API (vexapi.com.br)</label>
